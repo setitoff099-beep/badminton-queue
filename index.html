@@ -243,6 +243,14 @@
                     <button style="background: var(--purple);" class="protected-btn" onclick="lockPair()">ล็อคคู่</button>
                 </div>
                 <div id="lockedPairsList"></div>
+                <h3 style="margin-top:22px; color:#b91c1c;">🚫 ห้ามจับคู่ (Ban Pair)</h3>
+                <div style="font-size:12px; color:#7f1d1d; margin:-8px 0 10px;">2 คนนี้จะไม่ถูกจัดให้อยู่ทีมเดียวกัน (ยังเจอกันเป็นคู่แข่งได้) ระบบจำไว้ใช้รอบหน้า</div>
+                <div class="action-flex">
+                    <select id="banP1" class="protected-btn"></select>
+                    <select id="banP2" class="protected-btn"></select>
+                    <button style="background: var(--danger);" class="protected-btn" onclick="banPair()">ห้ามคู่</button>
+                </div>
+                <div id="bannedPairsList"></div>
             </div>
         </div>
 
@@ -461,7 +469,9 @@ const LS = (() => {
         return ` <span style="font-size:11px; color:#fff; background:${c}; padding:1px 6px; border-radius:8px;">${l}</span>`;
     }
     let playerStats = {};
-    let lockedPairs = {}; 
+    let lockedPairs = {};
+    let bannedPairs = {}; // ห้ามจับเป็นคู่หู (ทีมเดียวกัน): { ชื่อ: [ชื่อที่ห้ามคู่ด้วย...] }
+    const BAN_PENALTY = 100000; 
     
     let winScore = 21;
     let maxChamps = 1;
@@ -805,6 +815,7 @@ const LS = (() => {
                 }
             });
             
+            applySavedBans();
             mainQueue = shuffleArray(players); // [แก้ไข] ใช้ Fisher-Yates แทน sort() ที่ให้ผลลำเอียง
             
             document.getElementById('setupSection').classList.remove('active');
@@ -816,7 +827,7 @@ const LS = (() => {
 
     function initFreshData() {
         eliminatedOrder = []; matchHistory = []; courts = []; shuttleClosedTotal = 0; playerLevels = {};
-        historyPairs = {}; playerStats = {}; lockedPairs = {}; 
+        historyPairs = {}; playerStats = {}; lockedPairs = {}; bannedPairs = {}; 
         globalMatchCounter = 0;
         
         let timeNow = getCurrentTimeStr();
@@ -1039,7 +1050,7 @@ function selectTeam(excludeList, reqCount = 2, vsTeam = []) {
             for (let i = 0; i < nonLockedPool.length; i++) {
                 for (let j = i + 1; j < nonLockedPool.length; j++) {
                     let pi = nonLockedPool[i], pj = nonLockedPool[j];
-                    if (mandatorySet.has(pi) || mandatorySet.has(pj)) {
+                    if ((mandatorySet.has(pi) || mandatorySet.has(pj)) && !isBanned(pi, pj)) {
                         mPairs.push([pi, pj]);
                     }
                 }
@@ -1108,6 +1119,7 @@ function selectTeam(excludeList, reqCount = 2, vsTeam = []) {
             for (let j = i + 1; j < nonLockedPool.length; j++) {
                 let pi = nonLockedPool[i], pj = nonLockedPool[j];
                 let hist = (historyPairs[pi] && historyPairs[pi][pj]) || 0;
+                if (isBanned(pi, pj)) continue;
                 let bench_i = playerStats[pi] ? (playerStats[pi].lastBenchTime || 0) : 0;
                 let bench_j = playerStats[pj] ? (playerStats[pj].lastBenchTime || 0) : 0;
                 let recent = isRecentPair(pi, pj);
@@ -1200,7 +1212,10 @@ function selectTeam(excludeList, reqCount = 2, vsTeam = []) {
     // fallback สุดท้าย: ใช้ validRawPool เพื่อความปลอดภัย ไม่ใช่ pool
     // ป้องกันการดึง locked player ไปจับกับคนที่ไม่ใช่คู่ล็อค
     let noLock = validRawPool.filter(p => !lockedPairs[p]);
-    if (noLock.length >= 2) return noLock.slice(0, 2);
+    if (noLock.length >= 2) {
+        for (let i = 0; i < noLock.length; i++) for (let j = i + 1; j < noLock.length; j++) if (!isBanned(noLock[i], noLock[j])) return [noLock[i], noLock[j]];
+        return noLock.slice(0, 2);
+    }
     let readyPairs = validRawPool.filter(p => lockedPairs[p] && validRawPool.includes(lockedPairs[p]));
     if (readyPairs.length >= 1) return [readyPairs[0], lockedPairs[readyPairs[0]]];
     return validRawPool.slice(0, 2);
@@ -1229,6 +1244,8 @@ function comboWeight(combo, pArr) {
         oppScore += (opponentHistory[a] && opponentHistory[a][b]) || 0;
     }));
     if (oppScore > 0) penalty += oppScore * OPP_WEIGHT;
+    if (isBanned(combo.teamA[0], combo.teamA[1])) penalty += BAN_PENALTY;
+    if (isBanned(combo.teamB[0], combo.teamB[1])) penalty += BAN_PENALTY;
 
     const levelPen = levelStrength * LEVEL_SPLIT_W * Math.abs(lvSum(combo.teamA) - lvSum(combo.teamB));
     return wA + wB + penalty + levelPen;
@@ -2046,6 +2063,7 @@ function generateAllValidTeams(excludeList) {
         });
 
         involved.forEach(x => recordPartnerships(x.teamA, x.teamB));
+        involved.forEach(x => [x.teamA, x.teamB].forEach(t => { if (t && t.p2 && isBanned(t.p1, t.p2)) showNotification(`⚠️ ${t.p1} & ${t.p2} อยู่ในรายการห้ามจับคู่`, '#ef4444'); }));
         renderAll();
         saveData();
     }
@@ -2274,6 +2292,10 @@ function generateAllValidTeams(excludeList) {
                 }
             }
 
+            if (req === 2 && data && !data.isChampOut && data.winner && data.winner.p2 && isBanned(data.winner.p1, data.winner.p2)) {
+                [data.winner.p1, data.winner.p2].forEach(p => { if (playerStats[p]) playerStats[p].lastBenchTime = globalMatchCounter + 1; pushToEliminated(p); });
+                data.isChampOut = true; // แชมป์เป็นคู่ต้องห้าม → ไม่อยู่ต่อ
+            }
             court.isGameOver = false; court.scoreA = 0; court.scoreB = 0; court.matchRound++;
             //court.stateBeforeFinishStr = null; // ปิดไว้เพื่อให้ย้อนผลได้
 
@@ -2397,10 +2419,10 @@ function generateAllValidTeams(excludeList) {
             if(!confirm('คุณต้องการย้อนกลับไปแก้ไขผลแมตช์ก่อนหน้านี้ใช่หรือไม่?\n(ระบบจะดึงรายชื่อและคะแนนทั้งหมดกลับมาเหมือนตอนก่อนจบเกม)')) return;
 
             // ลูกแบดที่ใช้ไปแล้วเป็นของจริง ย้อนผลแมตช์ต้องไม่ทำให้ยอดลูกถอยหลัง
-            let keepShuttles = courts.map(c => c.shuttles || 0), keepClosed = shuttleClosedTotal, keepLv = playerLevels, keepStrength = levelStrength;
+            let keepShuttles = courts.map(c => c.shuttles || 0), keepClosed = shuttleClosedTotal, keepLv = playerLevels, keepStrength = levelStrength, keepBan = bannedPairs;
             restoreSnapshot(JSON.parse(court.stateBeforeFinishStr));
             courts.forEach((c, k) => { if (keepShuttles[k] !== undefined) c.shuttles = keepShuttles[k]; });
-            shuttleClosedTotal = keepClosed; playerLevels = keepLv; levelStrength = keepStrength;
+            shuttleClosedTotal = keepClosed; playerLevels = keepLv; levelStrength = keepStrength; bannedPairs = keepBan;
             renderAll();
             saveData();
         }
@@ -2497,6 +2519,7 @@ function generateAllValidTeams(excludeList) {
         let nonLocked = avail.filter(p => !lockedPairs[p]);
         let cands = nonLocked.length > 0 ? nonLocked : avail;
         if (cands.length === 0) return null;
+        { const okC = cands.filter(p => !mate || !isBanned(mate, p)); if (okC.length) cands = okC; }
         const wr = p => (playerStats[p] && playerStats[p].waitingRounds) || 0;
         const pl = p => fairPlayed(p);
         const hist = p => mate ? ((historyPairs[mate] && historyPairs[mate][p]) || 0) : 0;
@@ -2649,6 +2672,7 @@ function generateAllValidTeams(excludeList) {
         clearPreviewCache();
         let p1 = document.getElementById('lockP1').value;
         let p2 = document.getElementById('lockP2').value;
+        if (p1 && p2 && isBanned(p1, p2)) return alert('2 คนนี้อยู่ในรายการห้ามจับคู่ กรุณายกเลิกการห้ามก่อนล็อคคู่ครับ');
         if (!p1 || !p2) return alert('กรุณาเลือกผู้เล่นให้ครบ 2 คนครับ');
         if (p1 === p2) return alert('ไม่สามารถล็อคคู่กับตัวเองได้ครับ');
         if (lockedPairs[p1] || lockedPairs[p2]) return alert('มีผู้เล่นติดสถานะล็อคคู่กับคนอื่นอยู่แล้ว');
@@ -2669,6 +2693,51 @@ function generateAllValidTeams(excludeList) {
         let p2 = lockedPairs[p1];
         delete lockedPairs[p1]; if (p2) delete lockedPairs[p2];
         renderAll(); saveData();
+    }
+
+    function isBanned(a, b) { return !!(bannedPairs[a] && bannedPairs[a].includes(b)); }
+    function addBan(a, b) { [[a, b], [b, a]].forEach(([x, y]) => { bannedPairs[x] = bannedPairs[x] || []; if (!bannedPairs[x].includes(y)) bannedPairs[x].push(y); }); }
+    function removeBan(a, b) { [[a, b], [b, a]].forEach(([x, y]) => { if (!bannedPairs[x]) return; bannedPairs[x] = bannedPairs[x].filter(p => p !== y); if (!bannedPairs[x].length) delete bannedPairs[x]; }); }
+    function savedBans() { try { const r = JSON.parse(LS.getItem('badminton_banned_pairs') || '[]'); return Array.isArray(r) ? r : []; } catch (e) { return []; } }
+    function setSavedBan(a, b, on) { const l = savedBans().filter(x => !(x.includes(a) && x.includes(b))); if (on) l.push([a, b]); try { LS.setItem('badminton_banned_pairs', JSON.stringify(l)); } catch (e) {} }
+    function applySavedBans() { savedBans().forEach(([a, b]) => { if (players.includes(a) && players.includes(b) && lockedPairs[a] !== b && !isBanned(a, b)) addBan(a, b); }); }
+
+    window.banPair = function() {
+        const dec = id => { const v = document.getElementById(id).value; return v ? decodeURIComponent(v) : ''; };
+        const a = dec('banP1'), b = dec('banP2');
+        if (!a || !b) return alert('กรุณาเลือกผู้เล่นให้ครบ 2 คนครับ');
+        if (a === b) return alert('เลือกคนเดียวกันไม่ได้ครับ');
+        if (lockedPairs[a] === b) return alert('2 คนนี้ถูกล็อคคู่กันอยู่ กรุณาปลดล็อคก่อนครับ');
+        if (isBanned(a, b)) return alert('2 คนนี้อยู่ในรายการห้ามจับคู่แล้วครับ');
+        clearPreviewCache();
+        addBan(a, b); setSavedBan(a, b, true);
+        courts.forEach((c, i) => {
+            if (c.isPaused || c.isGameOver || !c.teamA || !c.teamB) return;
+            const together = [c.teamA, c.teamB].some(t => t.p2 && ((t.p1 === a && t.p2 === b) || (t.p1 === b && t.p2 === a)));
+            if (together && confirm(`${a} กับ ${b} กำลังเป็นคู่กันอยู่ใน ${c.name}\nต้องการจัดทีมใหม่ทันทีหรือไม่? (คะแนนรอบนี้จะรีเซ็ต)\nกด Cancel = ให้มีผลตั้งแต่รอบถัดไป`)) rePairCourtMatch(i, true);
+        });
+        renderAll(); saveData();
+    };
+    window.unbanPair = function(i) {
+        const x = (window._banView || [])[i]; if (!x) return;
+        removeBan(x[0], x[1]); setSavedBan(x[0], x[1], false);
+        clearPreviewCache(); renderAll(); saveData();
+    };
+    function renderBanPanel() {
+        const s1 = document.getElementById('banP1'), s2 = document.getElementById('banP2'), box = document.getElementById('bannedPairsList');
+        if (!s1 || !s2 || !box) return;
+        const c1 = s1.value, c2 = s2.value;
+        const opts = '<option value="">-- เลือกคนที่ห้ามคู่ --</option>' + players.map(p => `<option value="${encodeURIComponent(p)}">${escapeHTML(p)}</option>`).join('');
+        s1.innerHTML = opts; s2.innerHTML = opts;
+        if (c1 && players.includes(decodeURIComponent(c1))) s1.value = c1;
+        if (c2 && players.includes(decodeURIComponent(c2))) s2.value = c2;
+        const seen = new Set(); window._banView = []; let h = '';
+        Object.keys(bannedPairs).forEach(a => (bannedPairs[a] || []).forEach(b => {
+            const k = [a, b].sort().join('|'); if (seen.has(k)) return; seen.add(k);
+            window._banView.push([a, b]);
+            h += `<div style="display:flex; justify-content:space-between; align-items:center; background:white; padding:8px 12px; border-radius:6px; margin-bottom:8px; font-size:14px;"><span>🚫 <strong>${escapeHTML(a)}</strong> ✕ <strong>${escapeHTML(b)}</strong></span><button onclick="unbanPair(${window._banView.length - 1})" class="protected-btn" style="width:auto; margin:0; padding:4px 10px; font-size:12px; background:var(--danger);">ยกเลิก</button></div>`;
+        }));
+        box.innerHTML = h || '<p style="color:#94a3b8; font-size:13px; margin:0; text-align:center;">ยังไม่มีคู่ที่ห้ามจับ</p>';
     }
 
     function getDisplayName(p) { 
@@ -2695,6 +2764,7 @@ function generateAllValidTeams(excludeList) {
 
         { let sl = loadSavedLevels(); if (sl[name]) playerLevels[name] = sl[name]; }
         touchRoster([name], false);
+        applySavedBans();
         eliminatedOrder.push(name); 
         document.getElementById('newPlayerInput').value = '';
         renderAll(); saveData();
@@ -2717,6 +2787,7 @@ function generateAllValidTeams(excludeList) {
         mainQueue = mainQueue.filter(p => p !== name);
         eliminatedOrder = eliminatedOrder.filter(p => p !== name);
         if (lockedPairs[name]) unlockPair(name);
+        (bannedPairs[name] || []).slice().forEach(o => removeBan(name, o));
 
         renderAll(); saveData();
     }
@@ -3031,6 +3102,7 @@ function generateAllValidTeams(excludeList) {
         }
         document.getElementById('lockedPairsList').innerHTML = lphtml || `<p style="color:#94a3b8; font-size:13px; margin:0; text-align:center;">ยังไม่มีการล็อคคู่ในขณะนี้</p>`;
 
+        renderBanPanel();
         let mhtml = `<table><thead><tr><th>ผู้เล่น</th>`;
         players.forEach(p => { mhtml += `<th>${getDisplayName(p)}</th>`; });
         mhtml += `</tr></thead><tbody>`;
@@ -3063,7 +3135,7 @@ function generateAllValidTeams(excludeList) {
 
             return JSON.stringify({ 
                 players, mainQueue, historyPairs, opponentHistory, recentPairs, recentOpponents, eliminatedOrder, 
-                matchHistory, playerStats, lockedPairs, numCourts, 
+                matchHistory, playerStats, lockedPairs, bannedPairs, numCourts, 
                 winScore, maxChamps, courts: cleanCourts,
                 startTimeExact, startTimeCalculated, globalMatchCounter, shuttleClosedTotal, playerLevels, levelStrength, gameId
             });
@@ -3079,7 +3151,7 @@ function generateAllValidTeams(excludeList) {
             eliminatedOrder = st.eliminatedOrder || []; 
             matchHistory = st.matchHistory || []; 
             playerStats = st.playerStats || {};
-            lockedPairs = st.lockedPairs || {}; 
+            lockedPairs = st.lockedPairs || {}; bannedPairs = st.bannedPairs || {}; 
             numCourts = st.numCourts || 1; 
             winScore = st.winScore || 21; 
             maxChamps = st.maxChamps || 1; 
