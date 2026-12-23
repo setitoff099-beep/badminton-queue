@@ -167,6 +167,11 @@
             <label>4. เป็นแชมป์ติดต่อกันได้สูงสุด (ครั้ง):</label>
             <input type="number" id="maxChamps" value="1" min="1">
         </div>
+        <details id="firstMatchBox" class="form-group" ontoggle="renderFirstMatch()">
+            <summary style="cursor:pointer; font-weight:bold; color:#475569;">5. กำหนดแมตช์แรกเอง (ไม่บังคับ)</summary>
+            <p style="font-size:12px; color:#64748b;">สนามที่เว้นว่างไว้ระบบจะสุ่มให้ ประเภทเดี่ยวให้เลือกแค่คนแรกของแต่ละทีม ถ้าเล่นไปแล้วใส่คะแนนปัจจุบันได้</p>
+            <div id="firstMatchList"></div>
+        </details>
         <button onclick="startTournament()">เริ่มแข่งขัน</button>
         <button class="btn-secondary" style="background: #cbd5e1; color: #334155;" onclick="clearSavedData()">ลบข้อมูลในระบบ (เริ่มใหม่ทั้งหมด)</button>
         <button class="btn-secondary" style="background: #e2e8f0; color: #334155; margin-top: 10px;" onclick="showHistory()">📅 ดูประวัติการเล่นย้อนหลัง</button>
@@ -221,6 +226,7 @@
                     <input type="text" id="newPlayerInput" class="protected-btn" placeholder="พิมพ์ชื่อผู้เล่นมาใหม่...">
                     <button style="background: #0ea5e9;" class="protected-btn" onclick="addNewPlayer()">เพิ่มผู้เล่น</button>
                 </div>
+                <button class="protected-btn" style="background:#8b5cf6; margin:0 0 15px;" onclick="addSubSlot()">➕ เพิ่ม "หาตัวแทน" เข้าคิว</button>
                 <div class="action-flex">
                     <select id="rosterAddSelect" class="protected-btn"><option value="">-- เลือกจากรายชื่อประจำ --</option></select>
                     <button style="background: #10b981;" class="protected-btn" onclick="addFromRoster()">เพิ่มจากรายชื่อ</button>
@@ -793,6 +799,8 @@ const LS = (() => {
             const calcM = now.getMinutes() >= 30 ? '30' : '00';
             startTimeCalculated = `${h}:${calcM}`;
             
+            const first = readFirstMatch();
+            if (!first) return; // ข้อมูลแมตช์แรกไม่ครบ
             initFreshData(); // ฟังก์ชันนี้จะเคลียร์ค่า lockedPairs เราจึงต้องเซ็ตค่าใหม่ด้านล่าง
             gameId = Date.now();
             touchRoster(players, true); // จำรายชื่อไว้ใช้รอบหน้า
@@ -821,6 +829,15 @@ const LS = (() => {
             document.getElementById('setupSection').classList.remove('active');
             document.getElementById('gameSection').classList.add('active');
             
+            first.forEach(f => {
+                const c = courts[f.i];
+                c.matchType = f.a.length === 1 ? 'singles' : 'doubles';
+                c.teamA = { p1: f.a[0], p2: f.a[1] }; c.teamB = { p1: f.b[0], p2: f.b[1] };
+                if (f.a.length === 1) { delete c.teamA.p2; delete c.teamB.p2; }
+                c.scoreA = f.sa; c.scoreB = f.sb;
+                [...f.a, ...f.b].forEach(pullPlayer);
+                recordPartnerships(c.teamA, c.teamB);
+            });
             setupAllCourts(); // ระบบจะจับคู่ตาม lockedPairs อัตโนมัติในฟังก์ชันนี้
             saveData(); 
         }
@@ -1930,6 +1947,7 @@ function generateAllValidTeams(excludeList) {
 
     function setupAllCourts() {
         courts.forEach((court) => {
+            if (court.teamA) return; // กำหนดแมตช์แรกไว้แล้ว
             let req = (court.matchType === 'singles') ? 1 : 2;
             let teamA = selectTeam([], req);
             // [แก้ไข] ถ้าไม่มีผู้เล่นพอสำหรับทีม A ให้ข้ามคอร์ทนี้ไป (กรณีคนคี่/คนน้อย)
@@ -2256,7 +2274,7 @@ function generateAllValidTeams(excludeList) {
             courtName: court.name, round: court.matchRound, 
             duration: court.timerStart ? court.timerEnd - court.timerStart : null,
             win: [...winnerArr], lose: [...loserArr],
-            result: `${winText} ชนะ ${loseText} [${court.scoreA}-${court.scoreB}] ${champStatus}` 
+            result: `${winText} ชนะ ${loseText} [${court.scoreA}-${court.scoreB}] ${champStatus}${[...winnerArr, ...loserArr].filter(p => isSubOn(court, p)).map(p => ` (ตัวแทน: ${p})`).join('')}` 
         });
         
         court.nextMatchData = { winner, loser, isChampOut, winnerSide: winnerTeam };
@@ -2795,7 +2813,7 @@ function generateAllValidTeams(excludeList) {
     function exportSummary() {
         if(players.length === 0 || matchHistory.length === 0) return alert('ยังไม่มีข้อมูลการแข่งขันให้สรุปครับ');
         
-        let statArr = players.map(p => {
+        let statArr = players.filter(p => p !== SUB).map(p => {
             let total = playerStats[p].played;
             let w = playerStats[p].wins;
             let winRate = total > 0 ? Math.round((w / total) * 100) : 0;
@@ -2839,7 +2857,7 @@ function generateAllValidTeams(excludeList) {
                 return;
             }
             
-            let billingData = players.map(p => {
+            let billingData = players.filter(p => p !== SUB).map(p => {
                 return {
                     name: p,
                     joinTime: (playerStats[p] && playerStats[p].arrivalTime) ? playerStats[p].arrivalTime : (startTimeExact || getCurrentTimeStr())
@@ -2900,7 +2918,89 @@ function generateAllValidTeams(excludeList) {
     }
     setInterval(updateCourtTimers, 1000);
 
+    // --- "หาตัวแทน": ช่องผู้เล่นสมมติ พอถึงตาลงสนามจะสุ่มคนที่เล่นน้อยสุดมาแทน ---
+    const SUB = 'หาตัวแทน';
+    const isSubOn = (c, p) => !!(c.sub && c.sub.name === p && c.sub.round === c.matchRound);
+    function syncSub() {
+        if (!players.includes(SUB)) return;
+        courts.forEach(c => {
+            if (c.isPaused || c.isGameOver) return;
+            ['teamA', 'teamB'].forEach(side => ['p1', 'p2'].forEach(slot => {
+                const t = c[side];
+                if (!t || t[slot] !== SUB) return;
+                const mate = t[slot === 'p1' ? 'p2' : 'p1'];
+                let cands = getAvailablePlayers([SUB]);
+                const free = cands.filter(p => !lockedPairs[p] && !(mate && isBanned(mate, p)));
+                if (free.length) cands = free;
+                if (!cands.length) return;
+                const min = Math.min(...cands.map(p => playerStats[p].played));
+                const pick = shuffleArray(cands.filter(p => playerStats[p].played === min))[0];
+                // ย้ายประวัติคู่/คู่แข่งจากช่องสมมติไปเป็นของตัวแทน
+                const foes = c[side === 'teamA' ? 'teamB' : 'teamA'];
+                const before = { p1: t.p1, p2: t.p2 };
+                undoPartnerships(before, foes);
+                t[slot] = pick;
+                recordPartnerships(t, foes);
+                pullPlayer(pick); pullPlayer(SUB);
+                c.sub = { name: pick, round: c.matchRound };
+            }));
+        });
+        // ไม่มีสนามไหนใช้ตัวแทนอยู่แล้ว → "หาตัวแทน" กลับไปต่อคิว
+        const busy = courts.some(c => !c.isPaused && !c.isGameOver && c.sub && c.teamA && c.teamB &&
+            c.sub.round === c.matchRound && [c.teamA.p1, c.teamA.p2, c.teamB.p1, c.teamB.p2].includes(c.sub.name));
+        if (!busy && !findOnCourt(SUB) && !mainQueue.includes(SUB) && !eliminatedOrder.includes(SUB)) {
+            const st = playerStats[SUB];
+            st.waitingRounds = 0; st.lastBenchTime = globalMatchCounter + 1;
+            st.playedOffset = (st.playedOffset || 0) + 1; // นับเป็น 1 ตาสำหรับลำดับคิว
+            eliminatedOrder.push(SUB);
+        }
+    }
+    window.addSubSlot = function() {
+        if (players.includes(SUB)) return alert('มี "หาตัวแทน" อยู่แล้วครับ');
+        document.getElementById('newPlayerInput').value = SUB;
+        addNewPlayer();
+    };
+
+    // --- กำหนดแมตช์แรกเอง ---
+    window.renderFirstMatch = function() {
+        const box = document.getElementById('firstMatchList');
+        const old = {};
+        box.querySelectorAll('[id]').forEach(e => old[e.id] = e.value);
+        const names = [...textareaNames()];
+        const opts = '<option value="">-- เลือก --</option>' + names.map(n => `<option value="${encodeURIComponent(n)}">${escapeHTML(n)}</option>`).join('');
+        const n = parseInt(document.getElementById('numCourtsSetting').value) || 1;
+        const sel = id => `<select id="${id}" style="margin-bottom:6px;">${opts}</select>`;
+        let h = '';
+        for (let i = 0; i < n; i++) {
+            const team = (s, label) => `<div style="flex:1; min-width:140px;"><label>${label}</label>${sel(`fm${i}${s}1`)}${sel(`fm${i}${s}2`)}<input type="number" min="0" id="fm${i}${s}s" placeholder="คะแนน (0)"></div>`;
+            h += `<b>สนาม ${i + 1}</b><div style="display:flex; gap:10px; flex-wrap:wrap; margin:6px 0 14px;">${team('A', 'ทีม A')}${team('B', 'ทีม B')}</div>`;
+        }
+        box.innerHTML = h;
+        Object.keys(old).forEach(id => { const e = document.getElementById(id); if (e) e.value = old[id]; });
+    };
+    // คืน [] ถ้าไม่ได้กำหนด, null ถ้ากรอกผิด
+    function readFirstMatch() {
+        const out = [], used = new Set(), names = textareaNames();
+        const n = parseInt(document.getElementById('numCourtsSetting').value) || 1;
+        const win = parseInt(document.getElementById('winScore').value) || 21;
+        const val = id => { const e = document.getElementById(id); return e ? e.value : ''; };
+        const fail = m => { alert(m); return null; };
+        for (let i = 0; i < n; i++) {
+            const get = s => [1, 2].map(k => decodeURIComponent(val(`fm${i}${s}${k}`))).filter(p => names.has(p));
+            const a = get('A'), b = get('B');
+            if (!a.length && !b.length) continue;
+            if (a.length !== b.length) return fail(`สนาม ${i + 1}: เลือกผู้เล่นสองทีมให้เท่ากันครับ`);
+            for (const p of [...a, ...b]) { if (used.has(p)) return fail(`"${p}" ถูกเลือกซ้ำครับ`); used.add(p); }
+            const sa = Math.max(0, parseInt(val(`fm${i}As`)) || 0), sb = Math.max(0, parseInt(val(`fm${i}Bs`)) || 0);
+            const hi = Math.max(sa, sb);
+            if (hi > 30 || (hi >= win && (Math.abs(sa - sb) >= 2 || hi === 30))) return fail(`สนาม ${i + 1}: คะแนนนี้จบเกมแล้ว ใส่ได้เฉพาะเกมที่ยังเล่นอยู่ครับ`);
+            out.push({ i, a, b, sa, sb });
+        }
+        return out;
+    }
+
     function renderAll() {
+        syncSub();
         syncCourtTimers();
         let courtsHtml = '';
         courts.forEach((court, i) => {
@@ -2964,9 +3064,10 @@ function generateAllValidTeams(excludeList) {
                             </div>`;
                     }
 
-            let getFullName = (team) => team.p2 ? `${getDisplayName(team.p1)} & ${getDisplayName(team.p2)}` : getDisplayName(team.p1);
-            let nameA = (court.matchType === 'singles') ? getDisplayName(court.teamA.p1) : getFullName(court.teamA);
-            let nameB = (court.matchType === 'singles') ? getDisplayName(court.teamB.p1) : getFullName(court.teamB);
+            const dn = p => getDisplayName(p) + (isSubOn(court, p) ? ' (ตัวแทน)' : '');
+            let getFullName = (team) => team.p2 ? `${dn(team.p1)} & ${dn(team.p2)}` : dn(team.p1);
+            let nameA = (court.matchType === 'singles') ? dn(court.teamA.p1) : getFullName(court.teamA);
+            let nameB = (court.matchType === 'singles') ? dn(court.teamB.p1) : getFullName(court.teamB);
 
             courtsHtml += `
             <div class="court-wrapper">
@@ -3211,12 +3312,12 @@ function generateAllValidTeams(excludeList) {
             let st = playerStats[n] || {};
             slimStats[n] = { arrivalTime: st.arrivalTime, played: st.played, wins: st.wins, losses: st.losses };
         });
-        let currentState = JSON.stringify({ players, playerStats: slimStats, matchHistory, shuttles: totalShuttles() });
+        let currentState = JSON.stringify({ players: players.filter(p => p !== SUB), playerStats: slimStats, matchHistory, shuttles: totalShuttles() });
         let historyStr = LS.getItem('badminton_past_sessions');
         let historyList = historyStr ? JSON.parse(historyStr) : [];
         let dateStr = new Date().toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' });
         let sessionId = Date.now();
-        historyList.unshift({ id: sessionId, date: dateStr, matchCount: matchHistory.length, playerCount: players.length, snapshot: currentState }); 
+        historyList.unshift({ id: sessionId, date: dateStr, matchCount: matchHistory.length, playerCount: players.filter(p => p !== SUB).length, snapshot: currentState }); 
         logSessionStats(sessionId, dateStr, playerStats, matchHistory);
         try {
             LS.setItem('badminton_past_sessions', JSON.stringify(historyList));
@@ -3316,7 +3417,7 @@ function generateAllValidTeams(excludeList) {
     // เปลี่ยนทุกที่ในเกมนี้พร้อมกัน: คิว สถิติ ประวัติจับคู่ คอร์ท ผลแมตช์ ระดับฝีมือ (ทั้งคีย์ ค่า และข้อความผลแมตช์)
     function renameDeep(v, from, to) {
         const esc = from.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-        const re = new RegExp('(^|[&,|]| ชนะ )' + esc + '(?=$|[&,|]| ชนะ | \\[)', 'g');
+        const re = new RegExp('(^|[&,|]| ชนะ |ตัวแทน: )' + esc + '(?=$|[&,|]| ชนะ | \\[|\\))', 'g');
         const walk = x => {
             if (typeof x === 'string') return x === from ? to : (x.includes(from) ? x.replace(re, (m, a) => a + to) : x);
             if (Array.isArray(x)) return x.map(walk);
@@ -3333,6 +3434,7 @@ function generateAllValidTeams(excludeList) {
         if (to === null) return;
         to = to.trim();
         if (!to || to === from) return;
+        if (from === SUB || to === SUB) return alert('ชื่อ "หาตัวแทน" ใช้สำหรับระบบตัวแทน แก้ไม่ได้ครับ');
         if (/[|&]/.test(to)) return alert('ชื่อห้ามมีเครื่องหมาย | หรือ &');
         if (players.includes(to) || playerStats[to] || historyPairs[to]) return alert(`มีชื่อ "${to}" อยู่ในเกมนี้แล้ว (รวมถึงผู้เล่นที่ถูกลบออกไป) กรุณาใช้ชื่ออื่น`);
         // 1) เกมปัจจุบัน: แปลงทั้ง snapshot แล้วโหลดกลับ
@@ -3446,6 +3548,10 @@ function generateAllValidTeams(excludeList) {
     document.addEventListener('DOMContentLoaded', () => {
         const ta = document.getElementById('playerInput');
         if (ta) ta.addEventListener('input', renderRoster);
+        const refreshFirst = () => { if (document.getElementById('firstMatchBox').open) renderFirstMatch(); };
+        document.getElementById('playerInput').addEventListener('focus', refreshFirst);
+        document.getElementById('numCourtsSetting').addEventListener('change', refreshFirst);
+        document.getElementById('firstMatchList').addEventListener('focusin', e => { if (e.target.tagName === 'SELECT' && e.target.options.length - 1 !== textareaNames().size) { const id = e.target.id; renderFirstMatch(); document.getElementById(id).focus(); } });
         try { seedRosterOnce(); } catch (e) {}
         setTimeout(() => { renderRoster(); if (typeof renderAll === 'function' && players.length > 0) renderAll(); }, 0); // หลัง handler อื่นกู้ค่าเสร็จแล้ว
     });
@@ -3470,7 +3576,7 @@ function generateAllValidTeams(excludeList) {
                 if (c.timerStart && !c.timerEnd) play[p] = (play[p] || 0) + (now - c.timerStart);
             });
         });
-        const rows = players.map(p => {
+        const rows = players.filter(p => p !== SUB).map(p => {
             const st = playerStats[p] || {};
             const arr = toMs(st.arrivalTime), games = (st.wins || 0) + (st.losses || 0);
             const present = arr === null ? 0 : Math.max(0, now - arr), hrs = present / 3600000;
